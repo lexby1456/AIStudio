@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "id": "studio.copy.template",
+  "name": "短视频文案模板",
+  "version": "1.0",
+  "fields": [
+    {
+      "id": "product",
+      "type": "text",
+      "label": "产品名称"
+    },
+    {
+      "id": "benefit",
+      "type": "multiline",
+      "label": "核心卖点"
+    },
+    {
+      "id": "audience",
+      "type": "text",
+      "label": "目标用户"
+    }
+  ],
+  "workflow": [
+    {
+      "id": "draft",
+      "action": "text.template",
+      "text": "产品：${input.product}\n目标用户：${input.audience}\n核心卖点：${input.benefit}\n开场钩子：\n使用场景：\n行动引导："
+    },
+    {
+      "id": "summary",
+      "action": "text.template",
+      "text": "${steps.draft}"
+    }
+  ]
+}
