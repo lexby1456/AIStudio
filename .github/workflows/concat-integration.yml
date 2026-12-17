@@ -1,0 +1,153 @@
+name: AI Studio V0.3 native integration
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['integration/**', '.github/workflows/concat-integration.yml']
+permissions:
+  contents: read
+concurrency:
+  group: concat-integration
+  cancel-in-progress: true
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: always
+      GGML_NATIVE: "OFF"
+      APK: android-native/app/build/outputs/apk/release/app-release.apk
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: jub0t/Concat
+          ref: 6c13a304158e8e56b905160f010c92260d8a4979
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: ai-studio-overlay
+          persist-credentials: false
+      - name: Apply integration
+        run: python3 ai-studio-overlay/integration/apply.py .
+      - name: Read the version
+        id: version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' src/Cargo.toml | head -1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Building Concat $version for aarch64-linux-android"
+      # The toolchain src/rust-toolchain.toml pins, installed by name, with
+      # the phone's standard library.
+      - name: The pinned toolchain
+        id: toolchain
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' src/rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master (v1), 2026-10-09
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+          targets: aarch64-linux-android
+      - uses: taiki-e/cache-cargo-install-action@9ee83daaa7b96a6fab930949ecf1122bba04a389 # v3.0.8
+        with:
+          tool: cargo-ndk
+
+      # The runner image carries the SDK and an NDK; the script finds the
+      # newest NDK under the SDK on its own, and the build scripts of
+      # whisper.cpp, Skia and Slint's backend each read it by their own
+      # name from what mobile-env.sh exports.
+      - name: System libraries
+        run: sudo apt-get update && sudo apt-get install -y cmake libclang-dev
+
+      # Restored and saved as two steps rather than one, so the FFmpeg
+      # build is kept the moment it finishes, whatever happens to the Rust
+      # build after it.
+      - name: FFmpeg for Android (cached)
+        id: ffmpeg
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: src/vendor/ffmpeg/aarch64-linux-android
+          key: ffmpeg-aarch64-linux-android-${{ hashFiles('src/scripts/ffmpeg-mobile.sh') }}
+      - name: FFmpeg for Android
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        run: src/scripts/ffmpeg-mobile.sh aarch64-linux-android
+      - name: FFmpeg for Android (save)
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: src/vendor/ffmpeg/aarch64-linux-android
+          key: ${{ steps.ffmpeg.outputs.cache-primary-key }}
+
+      - name: Android libraries
+        run: src/scripts/android-libs.sh aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src
+          key: aarch64-linux-android
+
+      # Linking the engine in one codegen unit comes close to the runner's
+      # memory at its peak; with line tables it went over, swap or not, and
+      # the runner itself was killed mid-build (f22453d8 to 3a10dc47). The
+      # swap file on the larger disk is the margin, without changing
+      # anything that is built.
+      - name: Room for the build's peak memory
+        run: |
+          set -euo pipefail
+          avail_kb() { df --output=avail -k "$1" | tail -1; }
+          dir=/
+          if [ -d /mnt ] && [ "$(avail_kb /mnt)" -gt $((24 * 1024 * 1024)) ]; then dir=/mnt; fi
+          sudo fallocate -l 12G "$dir/build.swap"
+          sudo chmod 600 "$dir/build.swap"
+          sudo mkswap "$dir/build.swap" >/dev/null
+          sudo swapon "$dir/build.swap"
+          free -h
+          df -h / "$dir"
+
+      # The engine and its Kotlin bindings (build-rust.sh), then the app. No
+      # line tables in the engine: with them its link starved the runner off
+      # mid-build on both targets, swap or not (f22453d8 to 3a10dc47), and
+      # without them it never has. The library keeps its symbol table, and
+      # is kept as an artifact below, so the frames of a phone's hang or
+      # crash can be named by function from its offsets
+      # (scripts/symbolize-android.sh). The x86_64 build alone is made with
+      # `smoke`, which the emulators' export run drives (Smoke.kt); the one
+      # that ships never is.
+      - name: Java 17
+        run: echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+      # Gradle's downloads (its own distribution, the plugins and every
+      # library) kept between runs. Without them each run asked Maven
+      # Central for all of it again, and on a busy day Maven answered 429
+      # (too many requests) and failed the build before any code of ours
+      # was compiled.
+      - name: Gradle's downloads (cached)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('android-native/**/*.gradle.kts', 'android-native/gradle/**', 'android-native/gradle.properties') }}
+          restore-keys: gradle-${{ runner.os }}-
+      - name: Build the APK
+        run: |
+          set -o pipefail
+          {
+            android-native/build-rust.sh release aarch64-linux-android
+            cd android-native
+            ./gradlew --no-daemon assembleRelease -Pabis=arm64-v8a 
+          } 2>&1 | tee src/build.log
+          ls -l "$APK"
+
+
+      - name: Verify native APK
+        run: |
+          python3 scripts/ci/check-16k-pages.py "$APK"
+          unzip -l "$APK" | grep 'lib/arm64-v8a/libconcat_mobile.so'
+      - name: Stage APK and license
+        run: |
+          mkdir stage
+          cp "$APK" stage/AIStudio-0.3-preview-arm64.apk
+          cp LICENSE stage/LICENSE-Concat
+          cp ai-studio-overlay/integration/README.md stage/SOURCE.md
+          git -C ai-studio-overlay rev-parse HEAD >> stage/SOURCE.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AIStudio-0.3-preview-arm64
+          path: stage/
+          if-no-files-found: error
