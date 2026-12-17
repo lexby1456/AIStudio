@@ -1,0 +1,7 @@
+# AI Studio V0.3 integration preview
+
+Upstream: https://github.com/jub0t/Concat at commit `6c13a304158e8e56b905160f010c92260d8a4979`. Concat is AGPL-3.0-or-later; original copyright and license notices are retained. Integration overlay is licensed AGPL-3.0-or-later. The build checks out the exact upstream source and applies the overlay from this public repository; both repositories and the build scripts are the corresponding source starting points. No upstream signing keys are used.
+
+The Android app uses Concat's real native engine and Compose editor. The existing AI Studio Java activities are copied into the app to retain the legacy device, model registry and API settings interfaces. The new batch import creates a Concat project and puts selected video clips in sequence; optional scene detection applies native timeline split commands on the project frame grid. This is heuristic detection, not an AI scene model. Manual correction and rendering use the upstream editor. The old keyframe export is not the new timeline's export path. Independent batch shot exports, semantic script matching, voice cloning and inpaint models remain unimplemented. The integration uses a new package ID to avoid replacing installed apps; previous settings are not automatically migrated.
+
+Build using the GitHub Actions workflow `concat-integration.yml`. The source overlay and pinned upstream are required together. Do not distribute a build without accompanying corresponding source and applicable third-party notices.
