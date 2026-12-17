@@ -14,7 +14,7 @@ def patch(path,old,new):
 shutil.copytree(overlay.parent/'app/src/main/java/com',java/'com',dirs_exist_ok=True)
 shutil.copy2(overlay/'BatchActivity.kt',java/'app/concat/editor/BatchActivity.kt')
 patch('build.gradle.kts','applicationId = "app.concat.editor"','applicationId = "com.aistudio.concat"')
-patch('build.gradle.kts','versionName = concatVersion','versionName = "0.3-preview"')
+patch('build.gradle.kts','versionName = concatVersion','versionName = "0.4-preview"')
 patch('src/main/AndroidManifest.xml','android:label="Concat"','android:label="AI Studio" android:allowBackup="false"')
 patch('src/main/AndroidManifest.xml','        <service','        <activity android:name=".BatchActivity" android:exported="false" />\n        <activity android:name="com.aistudio.local.StudioActivity" android:exported="false" />\n        <service')
 # Keep native editor; add home screen actions only when no project is open.
@@ -55,3 +55,15 @@ p.write_text(p.read_text().replace('.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or 
 patch('build.gradle.kts','getByName("main") {','getByName("main") {\n            java.srcDir("src/main/java")')
 assert (java/'com/aistudio/local/StudioActivity.java').is_file()
 assert (java/'com/aistudio/local/MainActivity.java').is_file()
+
+# V0.4 workspace owns the launcher; native editor remains an internal tool.
+shutil.copy2(overlay/'WorkspaceActivity.kt',java/'app/concat/editor/WorkspaceActivity.kt')
+p=app/'src/main/AndroidManifest.xml'
+s=p.read_text()
+start=s.index('            <intent-filter>')
+end=s.index('            </intent-filter>',start)+len('            </intent-filter>')
+launcher=s[start:end]
+s=s[:start]+s[end:]
+s=s.replace('        <activity android:name=".BatchActivity"', '        <activity android:name=".WorkspaceActivity" android:exported="true">\n'+launcher+'\n        </activity>\n        <activity android:name=".BatchActivity"')
+s=s.replace('android:name=".MainActivity"\n            android:exported="true"','android:name=".MainActivity"\n            android:exported="false"')
+p.write_text(s)
