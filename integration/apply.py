@@ -32,7 +32,7 @@ old='''                    ProjectsScreen(
 new='''                    Column(Modifier.fillMaxSize()) {
                         Row(Modifier.statusBarsPadding()) {
                             TextButton(onClick = { startActivity(Intent(this@MainActivity, BatchActivity::class.java)) }) { Text("批量剪辑") }
-                            TextButton(onClick = { startActivity(Intent(this@MainActivity, com.aistudio.local.StudioActivity::class.java)) }) { Text("AI 工具 / API") }
+                            TextButton(onClick = { startActivity(Intent().setClassName(packageName, "com.aistudio.local.StudioActivity")) }) { Text("AI 工具 / API") }
                         }
                         androidx.compose.foundation.layout.Box(Modifier.weight(1f)) {
                             ProjectsScreen(
@@ -50,3 +50,8 @@ assert s.count(old)==1
 p.write_text(s.replace(old,new).replace('import androidx.compose.foundation.layout.weight\n',''))
 p=java/'app/concat/editor/BatchActivity.kt'
 p.write_text(p.read_text().replace('.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)',''))
+
+# Explicitly include legacy Java sources in the Android main source set.
+patch('build.gradle.kts','getByName("main") {','getByName("main") {\n            java.srcDir("src/main/java")')
+assert (java/'com/aistudio/local/StudioActivity.java').is_file()
+assert (java/'com/aistudio/local/MainActivity.java').is_file()
