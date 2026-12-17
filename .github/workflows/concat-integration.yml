@@ -1,4 +1,4 @@
-name: AI Studio V0.3 native integration
+name: AI Studio V0.4 native integration
 on:
   workflow_dispatch:
   push:
@@ -142,12 +142,12 @@ jobs:
       - name: Stage APK and license
         run: |
           mkdir stage
-          cp "$APK" stage/AIStudio-0.3-preview-arm64.apk
+          cp "$APK" stage/AIStudio-0.4-preview-arm64.apk
           cp LICENSE stage/LICENSE-Concat
           cp ai-studio-overlay/integration/README.md stage/SOURCE.md
           git -C ai-studio-overlay rev-parse HEAD >> stage/SOURCE.md
       - uses: actions/upload-artifact@v4
         with:
-          name: AIStudio-0.3-preview-arm64
+          name: AIStudio-0.4-preview-arm64
           path: stage/
           if-no-files-found: error
