@@ -46,6 +46,15 @@ public final class VideoActivity extends Activity {
 
     private final AtomicBoolean cancelled = new AtomicBoolean();
     private Uri input;
+    private final java.util.ArrayList<Uri> queue = new java.util.ArrayList<>();
+    private Button combined, folderPick;
+    private TextView queueLabel;
+    private boolean combining;
+    private int batchIndex, batchTotal;
+    private File batchFolder;
+    private JSONArray batchReports;
+    private int batchFailures;
+    private static final int PICK_FOLDER=103;
     private File result;
     private File log;
     private boolean busy;
@@ -71,6 +80,10 @@ public final class VideoActivity extends Activity {
         super.onCreate(state);
         ScrollView scroll = new ScrollView(this);
         scroll.setClipToPadding(false);
+        scroll.setBackgroundColor(0xfff2f2f7);
+        getWindow().setStatusBarColor(0xfff2f2f7);
+        getWindow().setNavigationBarColor(0xfff2f2f7);
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(content);
@@ -81,9 +94,13 @@ public final class VideoActivity extends Activity {
             return insets;
         });
 
-        TextView title = label(content, "AI Studio Lite", 26);
+        TextView title = label(content, "视频工作室", 34);
+        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        label(content, "AI STUDIO  ·  本地批量处理", 13);
         title.setTextColor(Color.rgb(27, 41, 68));
-        choose = button(content, "选择视频", this::pick);
+        choose = button(content, "＋ 多选视频", this::pick);
+        folderPick=button(content,"选择素材文件夹",()->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),PICK_FOLDER));
+        queueLabel=label(content,"尚未导入素材",15);
         mask = new MaskView();
         mask.setContentDescription("视频预览，拖动框选字幕区域");
         mask.setVisibility(View.GONE);
@@ -101,7 +118,7 @@ public final class VideoActivity extends Activity {
         accelerator.setAdapter(new android.widget.ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
                 new String[]{"去字幕 · GPU", "去字幕 · 联发科 Neuron", "去字幕 · 联发科 MDLA"}));
         content.addView(accelerator);
-        remove = button(content, "视频去字幕", () -> start(false));
+        remove = button(content, "批量去字幕", () -> startBatch(false,false));
 
         TextView sensitivityLabel = label(content, "分镜灵敏度 50%", 14);
         sensitivity = new SeekBar(this);
@@ -116,7 +133,8 @@ public final class VideoActivity extends Activity {
             @Override public void onStopTrackingTouch(SeekBar bar) {}
         });
         content.addView(sensitivity);
-        split = button(content, "自动分镜并分割", () -> start(true));
+        split = button(content, "批量自动分镜", () -> startBatch(true,false));
+        combined=button(content,"组合处理 · 去字幕 → 分镜",()->startBatch(false,true));
         mute = new CheckBox(this);
         mute.setText("静音导出");
         content.addView(mute);
@@ -167,6 +185,11 @@ public final class VideoActivity extends Activity {
         Button view = new Button(this);
         view.setText(text);
         view.setAllCaps(false);
+        view.setTextColor(0xff007aff);
+        view.setTextSize(16);
+        android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();bg.setColor(Color.WHITE);bg.setCornerRadius(dp(14));
+        view.setBackground(bg);view.setMinHeight(dp(50));
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(52));lp.setMargins(0,dp(4),0,dp(4));view.setLayoutParams(lp);
         view.setOnClickListener(ignored -> action.run());
         parent.addView(view);
         return view;
@@ -174,6 +197,9 @@ public final class VideoActivity extends Activity {
 
     private void refresh() {
         choose.setEnabled(!busy);
+        folderPick.setEnabled(!busy);
+        combined.setEnabled(!busy && input!=null && (!burnedIn.isChecked() || mask.frame!=null));
+        queueLabel.setText("待处理素材："+queue.size()+" 个 · 字幕框统一应用");
         remove.setEnabled(!busy && input != null && (!burnedIn.isChecked() || mask.frame != null));
         split.setEnabled(!busy && input != null);
         burnedIn.setEnabled(!busy);
@@ -191,6 +217,7 @@ public final class VideoActivity extends Activity {
     private void pick() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.setType("video/*");
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         startActivityForResult(intent, PICK_VIDEO);
     }
@@ -241,6 +268,43 @@ public final class VideoActivity extends Activity {
         return value == null ? 0 : Integer.parseInt(value);
     }
 
+    private void startBatch(boolean sceneSplit,boolean combine){
+        if(busy||input==null)return;
+        java.util.ArrayList<Uri> items=new java.util.ArrayList<>(queue);
+        if(items.isEmpty())items.add(input);
+        float[] region=sceneSplit||!burnedIn.isChecked()?null:new float[]{mask.region.left,mask.region.top,mask.region.right,mask.region.bottom};
+        boolean silent=mute.isChecked(); double threshold=.40-.36*sensitivity.getProgress()/100.0;
+        String backend=region==null?null:new String[]{"gpu","mtk-neuron_shim","mtk-mdla_shim"}[accelerator.getSelectedItemPosition()];
+        cancelled.set(false);busy=true;refresh();getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        new Thread(()->{
+            File dir=new File(getFilesDir(),"batch-"+UUID.randomUUID());dir.mkdirs();
+            JSONArray reports=new JSONArray();int failures=0,success=0;
+            for(int i=0;i<items.size()&&!cancelled.get();i++){
+                final int index=i; JSONObject record=new JSONObject();File item=new File(dir,String.format(java.util.Locale.US,"%03d",i+1));item.mkdirs();
+                long began=SystemClock.elapsedRealtime();
+                try{
+                    record.put("index",i+1).put("mode",combine?"combined":sceneSplit?"split":"subtitle");
+                    JSONObject first=new JSONObject();record.put("first",first);
+                    File out=new VideoJob(getApplicationContext(),items.get(i),sceneSplit,silent,region,backend,threshold,item,cancelled,(p,n)->runOnUiThread(()->{progress.setProgress((index*100+(combine?p/2:p))/items.size());status.setText("任务 "+(index+1)+"/"+items.size()+" · "+p+"%");}),first).run();
+                    if(combine){File next=new File(item,"split");next.mkdirs();JSONObject second=new JSONObject();record.put("second",second);
+                        out=new VideoJob(getApplicationContext(),Uri.fromFile(out),true,silent,null,null,threshold,next,cancelled,(p,n)->runOnUiThread(()->{progress.setProgress((index*100+50+p/2)/items.size());status.setText("分镜 "+(index+1)+"/"+items.size()+" · "+p+"%");}),second).run();}
+                    record.put("status","success").put("output",out.getAbsolutePath());success++;
+                }catch(Exception e){failures++;try{record.put("status",cancelled.get()?"cancelled":"failed").put("error",android.util.Log.getStackTraceString(e));}catch(Exception ignored){}}
+                try{record.put("elapsed_ms",SystemClock.elapsedRealtime()-began);reports.put(record);Files.write(new File(item,"report.json").toPath(),record.toString(2).getBytes(StandardCharsets.UTF_8));}catch(Exception ignored){}
+            }
+            File summary=new File(dir,"batch-report.json"),zip=new File(dir,"batch-output.zip");File packaged=null;
+            try{Files.write(summary.toPath(),new JSONObject().put("app_version",BuildConfig.VERSION_NAME).put("git_commit",BuildConfig.GIT_REVISION).put("total",items.size()).put("success",success).put("failed",failures).put("cancelled",cancelled.get()).put("runs",reports).toString(2).getBytes(StandardCharsets.UTF_8));
+                try(java.util.zip.ZipOutputStream z=new java.util.zip.ZipOutputStream(new java.io.FileOutputStream(zip))){zipTree(dir,dir,z,zip);}packaged=zip;
+            }catch(Exception e){android.util.Log.e("Batch","export",e);}
+            final File produced=packaged;final int ok=success,bad=failures;
+            runOnUiThread(()->{if(isDestroyed())return;result=produced;log=summary.isFile()?summary:null;getPreferences(MODE_PRIVATE).edit().putString("output",result==null?null:result.getAbsolutePath()).putString("log",log==null?null:log.getAbsolutePath()).apply();busy=false;getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);status.setText("批处理结束 · 成功 "+ok+" / 失败 "+bad+" / 总计 "+items.size());refresh();});
+        },"Batch queue").start();
+    }
+    private void zipTree(File base,File dir,java.util.zip.ZipOutputStream z,File skip)throws IOException{
+        File[] files=dir.listFiles();if(files==null)return;
+        for(File f:files){if(f.equals(skip))continue;if(f.isDirectory())zipTree(base,f,z,skip);else{z.putNextEntry(new java.util.zip.ZipEntry(base.toURI().relativize(f.toURI()).getPath()));Files.copy(f.toPath(),z);z.closeEntry();}}
+    }
+    private void addUri(Uri uri){if(!queue.contains(uri))queue.add(uri);try{getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(Exception ignored){}}
     private void start(boolean sceneSplit) {
         if (busy || input == null) return;
         float[] region = sceneSplit || !burnedIn.isChecked() ? null :
@@ -400,9 +464,13 @@ public final class VideoActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int code, Intent data) {
         super.onActivityResult(request, code, data);
-        if (code != RESULT_OK || data == null || data.getData() == null) return;
+        if (code != RESULT_OK || data == null) return;
+        if(request==PICK_VIDEO && data.getClipData()!=null){queue.clear();for(int i=0;i<data.getClipData().getItemCount();i++)addUri(data.getClipData().getItemAt(i).getUri());if(!queue.isEmpty())select(queue.get(0));return;}
+        if(data.getData()==null)return;
         Uri uri = data.getData();
+        if(request==PICK_FOLDER){queue.clear();try{getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION);String id=android.provider.DocumentsContract.getTreeDocumentId(uri);Uri children=android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(uri,id);try(android.database.Cursor c=getContentResolver().query(children,new String[]{"document_id","mime_type"},null,null,null)){while(c!=null&&c.moveToNext()){if(c.getString(1).startsWith("video/"))queue.add(android.provider.DocumentsContract.buildDocumentUriUsingTree(uri,c.getString(0)));}}if(!queue.isEmpty())select(queue.get(0));else{input=null;refresh();status.setText("文件夹无视频");}}catch(Exception e){status.setText(e.toString());}return;}
         if (request == PICK_VIDEO) {
+            queue.clear();addUri(uri);
             if ((data.getFlags() & Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) != 0) {
                 getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
             }
