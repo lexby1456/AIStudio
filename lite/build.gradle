@@ -1,0 +1,43 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'app.concat.editor'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+    ndkVersion '27.2.12479018'
+
+    defaultConfig {
+        applicationId 'com.aistudio.lite'
+        minSdk 26
+        targetSdk 35
+        versionCode 6
+        versionName '1.5'
+        testInstrumentationRunner 'app.concat.editor.VideoRegressionRunner'
+        ndk { abiFilters 'arm64-v8a' }
+        if (providers.gradleProperty('liteDeviceTest').isPresent()) {
+            applicationIdSuffix '.devicecheck'
+        }
+        externalNativeBuild {
+            ndkBuild { arguments 'APP_PLATFORM=android-29' }
+        }
+        def revision = providers.exec { commandLine 'git', 'rev-parse', '--short', 'HEAD' }
+                .standardOutput.asText.get().trim()
+        buildConfigField 'String', 'GIT_REVISION', "\"${revision}\""
+    }
+
+    externalNativeBuild {
+        ndkBuild { path 'src/main/jni/Android.mk' }
+    }
+
+    buildFeatures { buildConfig true }
+    androidResources { noCompress += ['onnx', 'tflite'] }
+    sourceSets.main.assets.srcDir(layout.buildDirectory.dir('subtitle-models'))
+    sourceSets.main.assets.exclude 'migan.onnx'
+}
+
+dependencies {
+    implementation 'com.google.ai.edge.litert:litert:1.4.0'
+    implementation 'com.google.ai.edge.litert:litert-gpu:1.4.0'
+    implementation 'com.google.ai.edge.litert:litert-gpu-api:1.4.0'
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.22.0'
+}

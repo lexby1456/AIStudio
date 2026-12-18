@@ -1,0 +1,10 @@
+PP-OCRv5 mobile text detector
+Copyright PaddlePaddle Authors
+https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx
+Apache License 2.0 (see PaddleOCR.txt)
+
+MI-GAN 512 Places2 FP16 LiteRT
+https://huggingface.co/litert-community/MI-GAN-512-Places2-LiteRT
+Copyright (c) 2024 Picsart AI Research (PAIR)
+https://github.com/Picsart-AI-Research/MI-GAN
+MIT License (see MI-GAN-weights.txt)
