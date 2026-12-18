@@ -57,6 +57,7 @@ class WorkspaceActivity : ComponentActivity() {
     private val runs = mutableStateListOf<JSONObject>()
     private val spaces = mutableStateListOf<String>()
     private var space by mutableStateOf("我的工作台")
+    private var themeMode by mutableStateOf("系统")
     private var running by mutableStateOf(false)
     private var message by mutableStateOf("")
     private var profile by mutableStateOf("")
@@ -86,7 +87,8 @@ class WorkspaceActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
         restore()
-        setContent { MaterialTheme(colorScheme=darkColorScheme(primary=Color(0xffb6c2ff),background=Color(0xff121318),surface=Color(0xff1c1e26))) { Workspace() } }
+        themeMode=store.getString("theme","系统") ?: "系统"
+        setContent { val dark=themeMode=="深色" || (themeMode=="系统" && androidx.compose.foundation.isSystemInDarkTheme()); MaterialTheme(colorScheme=if(dark) darkColorScheme(primary=Color(0xffb6c2ff),background=Color(0xff121318),surface=Color(0xff1c1e26)) else lightColorScheme(primary=Color(0xff4055a0),background=Color(0xfff6f7fc),surface=Color.White)) { Workspace() } }
     }
     private fun install(p:JSONObject) {
         protectedActions.forEach { grant(p,it,false) }
@@ -207,13 +209,13 @@ class WorkspaceActivity : ComponentActivity() {
         }
         Scaffold(bottomBar={ NavigationBar { listOf("工作台","市场","任务","模型","设置").forEachIndexed { i,n -> NavigationBarItem(selected=tab==i,onClick={tab=i;active=null},icon={Icon(androidx.compose.ui.res.painterResource(listOf(R.drawable.studio_home,R.drawable.studio_store,R.drawable.studio_activity,R.drawable.studio_cpu,R.drawable.studio_settings)[i]),contentDescription=n)},label={Text(n)}) } } }) { padding ->
             LazyColumn(modifier=Modifier.fillMaxSize().padding(padding).padding(horizontal=18.dp),verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(vertical=20.dp)) {
-                item { Text(if(active!=null)active!!.getString("name") else listOf("Studio.","Studio Hub","任务中心","Model Hub","我的空间")[tab],style=MaterialTheme.typography.headlineLarge);Text("AI Studio · 0.4.1",color=MaterialTheme.colorScheme.onSurfaceVariant) }
+                item { Text(if(active!=null)active!!.getString("name") else listOf("Studio.","Studio Hub","任务中心","Model Hub","我的空间")[tab],style=MaterialTheme.typography.headlineLarge);Text("AI Studio · 0.4.2",color=MaterialTheme.colorScheme.onSurfaceVariant) }
                 if(message.isNotEmpty()) item { Text(message,color=MaterialTheme.colorScheme.primary);TextButton(onClick={message=""}){Text("关闭提示")} }
                 val current=active
                 if(current!=null) item { AppForm(current) }
                 else when(tab) {
                     0 -> {
-                        item { ElevatedCard { Column(Modifier.padding(16.dp)){ Text(space,style=MaterialTheme.typography.titleLarge);Row { TextButton(onClick={spaceDialog=true}){Text("新建空间")};TextButton(onClick={space=spaces[(spaces.indexOf(space)+1).coerceAtLeast(0)%spaces.size];persist()}){Text("切换空间")} };Text("从一个 JSON 开始，组合你的创意工具。") } } }
+                        item { ElevatedCard { Column(Modifier.padding(16.dp)){ Text(space,style=MaterialTheme.typography.titleLarge);Row { TextButton(onClick={spaceDialog=true}){Text("新建空间")};TextButton(onClick={space=spaces[(spaces.indexOf(space)+1).coerceAtLeast(0)%spaces.size];persist()}){Text("切换空间")} };Text("从一个 JSON 开始，组合你的创意工具。");HorizontalDivider(Modifier.padding(vertical=12.dp));Text("${plugins.size} 个应用  ·  ${runs.count{it.optString("status")=="运行中"}} 个运行任务");OutlinedButton(onClick={tab=3}){Text("设备算力中心 →")} } } }
                         item { OutlinedTextField(search,{search=it},label={Text("搜索已安装应用")},modifier=Modifier.fillMaxWidth());Button(onClick={picker.launch(arrayOf("*/*"))}){Text("导入 JSON 插件")} }
                         items(plugins.filter{it.getString("name").contains(search,true)}){ p -> ElevatedCard(onClick={active=p}){Row(Modifier.fillMaxWidth().padding(16.dp),horizontalArrangement=Arrangement.SpaceBetween){Column(Modifier.weight(1f)){Text(p.getString("name"),style=MaterialTheme.typography.titleMedium);Text("JSON · "+p.getString("version"),style=MaterialTheme.typography.bodySmall)};Text("打开 ›")} } }
                         item { Text("最近任务",style=MaterialTheme.typography.titleLarge) }
@@ -232,7 +234,7 @@ class WorkspaceActivity : ComponentActivity() {
                         item { OutlinedButton(onClick={startActivity(Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://huggingface.co/models")))}){Text("浏览 Hugging Face 模型")};OutlinedButton(onClick={startActivity(Intent().setClassName(packageName,"com.aistudio.local.StudioActivity"))}){Text("模型登记 / API 配置")} }
                     }
                     4 -> {
-                        item { Text("工作空间：$space");Text("已注册能力："+actions.keys.joinToString());Text("插件不会获得任意代码执行、文件或网络权限。");OutlinedButton(onClick={startActivity(Intent().setClassName(packageName,"com.aistudio.local.StudioActivity"))}){Text("系统工具 / API 设置")} }
+                        item { Text("外观主题",style=MaterialTheme.typography.titleLarge);Row { listOf("系统","浅色","深色").forEach{mode->FilterChip(selected=themeMode==mode,onClick={themeMode=mode;store.edit().putString("theme",mode).apply()},label={Text(mode)},modifier=Modifier.padding(end=6.dp))} };Text("工作空间：$space");Text("已注册能力："+actions.keys.joinToString());Text("插件不会获得任意代码执行、文件或网络权限。");OutlinedButton(onClick={startActivity(Intent().setClassName(packageName,"com.aistudio.local.StudioActivity"))}){Text("系统工具 / API 设置")} }
                         items(plugins){p -> Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text(p.getString("name"),Modifier.weight(1f));TextButton(onClick={protectedActions.forEach{grant(p,it,false)};plugins.remove(p);persist()}){Text("卸载")} } }
                     }
                 }
