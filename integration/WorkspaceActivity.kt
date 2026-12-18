@@ -32,6 +32,7 @@ import java.util.UUID
 import java.security.MessageDigest
 
 private val actions = mapOf("text.template" to "文本模板", "text.count" to "文本统计", "device.profile" to "设备检测", "editor.open" to "打开原生剪辑器", "video.batch" to "打开批量剪辑", "system.tools" to "打开系统工具")
+private val protectedActions = setOf("device.profile","editor.open","video.batch","system.tools")
 private val externalActions = setOf("editor.open","video.batch","system.tools")
 private fun objects(a: JSONArray): List<JSONObject> = (0 until a.length()).map { a.getJSONObject(it) }
 private fun manifest(raw: String): JSONObject {
@@ -88,6 +89,7 @@ class WorkspaceActivity : ComponentActivity() {
         setContent { MaterialTheme(colorScheme=darkColorScheme(primary=Color(0xffb6c2ff),background=Color(0xff121318),surface=Color(0xff1c1e26))) { Workspace() } }
     }
     private fun install(p:JSONObject) {
+        protectedActions.forEach { grant(p,it,false) }
         val i=plugins.indexOfFirst { it.getString("id")==p.getString("id") }
         if(i>=0) plugins[i]=p else plugins.add(p)
         persist(); message="已安装："+p.getString("name")
@@ -125,6 +127,9 @@ class WorkspaceActivity : ComponentActivity() {
             } catch(e:Exception){message="安装失败："+e.message}
         }
     }
+    private var permissionRevision by mutableIntStateOf(0)
+    private fun allowed(p:JSONObject,a:String):Boolean = a !in protectedActions || store.getBoolean("grant:"+p.getString("id")+":"+a,false)
+    private fun grant(p:JSONObject,a:String,v:Boolean){store.edit().putBoolean("grant:"+p.getString("id")+":"+a,v).apply();permissionRevision++}
     private var pending by mutableStateOf<JSONObject?>(null)
     private fun device():String {
         val am=getSystemService(ACTIVITY_SERVICE) as ActivityManager
@@ -165,6 +170,7 @@ class WorkspaceActivity : ComponentActivity() {
             try {
                 for(s in steps) {
                     val action=s.getString("action")
+                    require(allowed(p,action)) { "权限未授权："+actions[action] }
                     update("运行中",done,actions[action] ?: action)
                     val text=resolve(s.optString("text"),input,result)
                     val output=when(action) {
@@ -199,9 +205,9 @@ class WorkspaceActivity : ComponentActivity() {
                 } }catch(e:Exception){message="导入失败："+e.message}
             }
         }
-        Scaffold(bottomBar={ NavigationBar { listOf("工作台","市场","任务","模型","设置").forEachIndexed { i,n -> NavigationBarItem(selected=tab==i,onClick={tab=i;active=null},icon={Text(listOf("⌂","◇","≡","◎","⚙")[i])},label={Text(n)}) } } }) { padding ->
+        Scaffold(bottomBar={ NavigationBar { listOf("工作台","市场","任务","模型","设置").forEachIndexed { i,n -> NavigationBarItem(selected=tab==i,onClick={tab=i;active=null},icon={Icon(androidx.compose.ui.res.painterResource(listOf(R.drawable.studio_home,R.drawable.studio_store,R.drawable.studio_activity,R.drawable.studio_cpu,R.drawable.studio_settings)[i]),contentDescription=n)},label={Text(n)}) } } }) { padding ->
             LazyColumn(modifier=Modifier.fillMaxSize().padding(padding).padding(horizontal=18.dp),verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(vertical=20.dp)) {
-                item { Text(if(active!=null)active!!.getString("name") else listOf("Studio.","Studio Hub","任务中心","Model Hub","我的空间")[tab],style=MaterialTheme.typography.headlineLarge);Text("AI Studio · 0.4 Preview",color=MaterialTheme.colorScheme.onSurfaceVariant) }
+                item { Text(if(active!=null)active!!.getString("name") else listOf("Studio.","Studio Hub","任务中心","Model Hub","我的空间")[tab],style=MaterialTheme.typography.headlineLarge);Text("AI Studio · 0.4.1",color=MaterialTheme.colorScheme.onSurfaceVariant) }
                 if(message.isNotEmpty()) item { Text(message,color=MaterialTheme.colorScheme.primary);TextButton(onClick={message=""}){Text("关闭提示")} }
                 val current=active
                 if(current!=null) item { AppForm(current) }
@@ -219,7 +225,7 @@ class WorkspaceActivity : ComponentActivity() {
                     }
                     2 -> { item{Text("共 ${runs.size} 条 · 运行中 ${runs.count{it.optString("status")=="运行中"}}");Text("执行历史保存在设备，独立工具移交不代表处理完成。")} ;items(runs){TaskCard(it)} }
                     3 -> {
-                        item { Button(onClick={detect()}){Text("实测设备性能")};Text(profile.ifEmpty{"检测可用内存、CPU、存储与硬件支持后推荐候选档位。"}) }
+                        item { OutlinedButton(onClick={startActivity(Intent(this@WorkspaceActivity,HardwareActivity::class.java))}){Text("深度硬件扫描 / JSON 导出")};Button(onClick={detect()}){Text("实测设备性能")};Text(profile.ifEmpty{"检测可用内存、CPU、存储与硬件支持后推荐候选档位。"}) }
                         if(profile.isNotEmpty()) item {
                             ElevatedCard { Column(Modifier.fillMaxWidth().padding(16.dp)){ Text("候选模型（非兼容认证）",style=MaterialTheme.typography.titleLarge);Text("可用内存 %.1f GB · 存储 %.1f GB".format(availableGb,storageGb));listOf(Triple("1B–2B Q4",2.0,2.0),Triple("3B–4B Q4",4.0,4.0),Triple("7B–8B Q4",7.0,7.0)).forEach{(n,m,s)->Text(n+" · "+if(availableGb>=m+1 && storageGb>=s+1)"可列入测试" else "资源不足，暂不推荐")};Text("LLM 推理后端尚未集成，不能直接运行 GGUF。") } }
                         }
@@ -227,7 +233,7 @@ class WorkspaceActivity : ComponentActivity() {
                     }
                     4 -> {
                         item { Text("工作空间：$space");Text("已注册能力："+actions.keys.joinToString());Text("插件不会获得任意代码执行、文件或网络权限。");OutlinedButton(onClick={startActivity(Intent().setClassName(packageName,"com.aistudio.local.StudioActivity"))}){Text("系统工具 / API 设置")} }
-                        items(plugins){p -> Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text(p.getString("name"),Modifier.weight(1f));TextButton(onClick={plugins.remove(p);persist()}){Text("卸载")} } }
+                        items(plugins){p -> Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text(p.getString("name"),Modifier.weight(1f));TextButton(onClick={protectedActions.forEach{grant(p,it,false)};plugins.remove(p);persist()}){Text("卸载")} } }
                     }
                 }
             }
@@ -247,6 +253,11 @@ class WorkspaceActivity : ComponentActivity() {
                     "select" -> {Text(label);val a=f.getJSONArray("options");for(i in 0 until a.length()){val option=a.getString(i);Row{RadioButton(selected=values[id]==option,onClick={values[id]=option});Text(option,Modifier.padding(top=12.dp))}}}
                     else -> OutlinedTextField(values[id].orEmpty(),{values[id]=it.take(65536)},label={Text(label)},singleLine=f.getString("type")!="multiline",modifier=Modifier.fillMaxWidth())
                 }
+            }
+            Text("插件权限",style=MaterialTheme.typography.titleMedium)
+            val revision=permissionRevision
+            objects(p.getJSONArray("workflow")).map{it.getString("action")}.distinct().filter{it in protectedActions}.forEach{a ->
+                Row { Text(actions[a].orEmpty(),Modifier.weight(1f));Switch(checked=revision>=0 && allowed(p,a),onCheckedChange={grant(p,a,it)}) }
             }
             Text("执行步骤",style=MaterialTheme.typography.titleMedium)
             objects(p.getJSONArray("workflow")).forEachIndexed { i,s -> Text("${i+1}. "+actions[s.getString("action")]) }
