@@ -14,7 +14,7 @@ def patch(path,old,new):
 shutil.copytree(overlay.parent/'app/src/main/java/com',java/'com',dirs_exist_ok=True)
 shutil.copy2(overlay/'BatchActivity.kt',java/'app/concat/editor/BatchActivity.kt')
 patch('build.gradle.kts','applicationId = "app.concat.editor"','applicationId = "com.aistudio.concat"')
-patch('build.gradle.kts','versionName = concatVersion','versionName = "0.4.1-preview"')
+patch('build.gradle.kts','versionName = concatVersion','versionName = "0.4.2-preview"')
 patch('src/main/AndroidManifest.xml','android:label="Concat"','android:label="AI Studio" android:allowBackup="false"')
 patch('src/main/AndroidManifest.xml','        <service','        <activity android:name=".BatchActivity" android:exported="false" />\n        <activity android:name="com.aistudio.local.StudioActivity" android:exported="false" />\n        <service')
 # Keep native editor; add home screen actions only when no project is open.
