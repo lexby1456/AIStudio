@@ -9,6 +9,10 @@ import android.media.MediaMetadataRetriever
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.widget.*
+import android.view.View
+import android.graphics.drawable.GradientDrawable
+import kotlinx.coroutines.ensureActive
+import kotlin.coroutines.coroutineContext
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
 import app.concat.editor.api.Commands
@@ -25,15 +29,24 @@ class BatchActivity : ComponentActivity() {
     private lateinit var status: TextView
     private lateinit var split: CheckBox
     private var running = false
+    private lateinit var progress: ProgressBar
+    private lateinit var sensitivity: SeekBar
+    private var threshold = 0.12
+    private var job: kotlinx.coroutines.Job? = null
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32,64,32,32) }
-        val title = TextView(this).apply { text = "AI Studio · 批量剪辑"; textSize = 24f }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32,64,32,32); setBackgroundColor(Color.rgb(20,23,32)) }
+        val title = TextView(this).apply { text = "AI Studio · 批量剪辑"; textSize = 28f; setTextColor(Color.WHITE) }
         root.addView(title)
         status = TextView(this).apply { text = "选择多个视频，按选择顺序建立可编辑时间轴。" }
+        status.setTextColor(Color.LTGRAY)
         root.addView(status)
+        progress=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{max=100;visibility=View.GONE};root.addView(progress)
         split = CheckBox(this).apply { text = "自动检测镜头并在时间轴分割"; isChecked = true }
-        root.addView(split)
+        split.setTextColor(Color.WHITE);root.addView(split)
+        root.addView(TextView(this).apply{text="分镜灵敏度（右侧更敏感）";setTextColor(Color.LTGRAY)})
+        sensitivity=SeekBar(this).apply{max=100;progress=50};root.addView(sensitivity)
+        root.addView(Button(this).apply{text="取消任务";setOnClickListener{job?.cancel()}})
         root.addView(Button(this).apply {
             text = "批量选择视频"
             setOnClickListener {
@@ -52,8 +65,10 @@ class BatchActivity : ComponentActivity() {
         if(uris.isEmpty()) return
         running = true
         val detect = split.isChecked
+        threshold=0.20-sensitivity.progress*0.0016
+        progress.visibility=View.VISIBLE;progress.progress=0
         status.text = "正在创建工程…"
-        lifecycleScope.launch {
+        job=lifecycleScope.launch {
             try {
                 val path = withContext(Dispatchers.IO) {
                     val api = concat.api
@@ -79,10 +94,10 @@ class BatchActivity : ComponentActivity() {
                     var view = api.apply(project,Commands.addClipsInSequence(ids,0.0))
                     if(detect) for((idx,file) in files.withIndex()) {
                         val original = view.clips.firstOrNull { it.mediaId == ids[idx] && it.kind == ClipKind.Video } ?: continue
-                        val boundaries = cuts(file,view.fps)
+                        val boundaries = cuts(file,view.fps){fraction -> withContext(Dispatchers.Main){progress.progress=((idx+fraction)*100/files.size).toInt();status.text="正在检测 ${idx+1}/${files.size} · ${progress.progress}%"} }
                         for(t in boundaries) {
                             val at = original.start+t
-                            val clip = view.clips.firstOrNull { it.mediaId == ids[idx] && it.kind == ClipKind.Video && at > it.start+0.04 && at < it.end-0.04 } ?: continue
+                            val clip = view.clips.firstOrNull { it.mediaId == ids[idx] && it.kind == ClipKind.Video && at > it.start+0.02 && at < it.end-0.02 } ?: continue
                             view = api.apply(project,Commands.splitClips(listOf(clip.id),at))
                         }
                     }
@@ -92,21 +107,23 @@ class BatchActivity : ComponentActivity() {
                 status.text = "工程创建成功"
                 startActivity(Intent(this@BatchActivity, MainActivity::class.java).putExtra("open",path).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK))
                 finish()
-            } catch(e: Exception) { status.text = "失败："+(e.message ?: e.javaClass.simpleName) }
-            finally { running = false }
+            } catch(e: kotlinx.coroutines.CancellationException) { status.text="已取消";throw e } catch(e: Exception) { status.text = "失败："+(e.message ?: e.javaClass.simpleName) }
+            finally { running = false;progress.visibility=View.GONE }
         }
     }
-    private fun cuts(file: File, fps: Double): List<Double> {
+    private suspend fun cuts(file: File, fps: Double, report:suspend (Double)->Unit): List<Double> {
         val r = MediaMetadataRetriever()
         try {
             r.setDataSource(file.absolutePath)
             val dur = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: return emptyList()
-            val step = maxOf(80L,dur/12000)
+            val step = maxOf(33L,dur/18000)
             val found = mutableListOf<Double>()
             var prev: IntArray? = null
             var t = 0L
             var last = 0L
             while(t < dur) {
+                coroutineContext.ensureActive()
+                if(t/step%15==0L)report(t.toDouble()/dur)
                 val frame = if(android.os.Build.VERSION.SDK_INT >= 27) r.getScaledFrameAtTime(t*1000,MediaMetadataRetriever.OPTION_CLOSEST,96,96) else r.getFrameAtTime(t*1000,MediaMetadataRetriever.OPTION_CLOSEST)
                 if(frame != null) {
                     val b = Bitmap.createScaledBitmap(frame,96,96,true)
@@ -124,7 +141,7 @@ class BatchActivity : ComponentActivity() {
                         }
                         val pd=diff/(p.size*765.0)
                         val hd=ha.indices.sumOf { abs(ha[it]-hb[it]) }/(2.0*p.size)
-                        if((pd>0.12 && hd>0.16 || pd>0.24) && t-last>=240 && dur-t>=120) {
+                        if((pd>threshold && hd>threshold*1.2 || pd>threshold*2.1) && t-last>=120 && dur-t>=67) {
                             found.add(round(t/1000.0*fps)/fps); last=t
                         }
                     }
