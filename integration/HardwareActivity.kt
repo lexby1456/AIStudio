@@ -42,7 +42,25 @@ class HardwareActivity: ComponentActivity() {
         out.put("features",JSONArray(features))
         val codecs=android.media.MediaCodecList(android.media.MediaCodecList.ALL_CODECS).codecInfos.map{c->JSONObject().put("name",c.name).put("encoder",c.isEncoder).put("types",JSONArray(c.supportedTypes.toList())).put("hardware",if(Build.VERSION.SDK_INT>=29)c.isHardwareAccelerated else JSONObject.NULL)}
         out.put("codecs",JSONArray(codecs))
-        out.put("npu_status","inventory_only_not_inference_verified")
+        val publicLists=JSONArray()
+        for(path in listOf("/vendor/etc/public.libraries.txt","/system/etc/public.libraries.txt","/system_ext/etc/public.libraries.txt")){
+            val lines=runCatching{File(path).readLines().filter{n->keys.any{n.contains(it,true)}}}.getOrNull()
+            publicLists.put(JSONObject().put("path",path).put("readable",lines!=null).put("matches",JSONArray(lines.orEmpty())))
+        }
+        out.put("public_library_lists",publicLists)
+        val probes=JSONArray()
+        for(lib in listOf("neuronusdk_adapter.mtk","neuronusdk_adapter.9.mtk","vulkan")){
+            val result=runCatching{System.loadLibrary(lib)}
+            probes.put(JSONObject().put("library",lib).put("loaded",result.isSuccess).put("error",result.exceptionOrNull()?.message.orEmpty()))
+        }
+        out.put("load_probes",probes)
+        val codecTests=JSONArray()
+        for(name in listOf("c2.mtk.avc.encoder","c2.mtk.hevc.encoder","c2.mtk.avc.decoder","c2.mtk.hevc.decoder")){
+            val result=runCatching{val c=android.media.MediaCodec.createByCodecName(name);try{c.name}finally{c.release()}}
+            codecTests.put(JSONObject().put("name",name).put("created",result.isSuccess).put("error",result.exceptionOrNull()?.message.orEmpty()))
+        }
+        out.put("codec_creation_probes",codecTests)
+        out.put("npu_status","load_probe_only_not_inference_verified")
         out.put("shizuku_status","not_integrated")
         out.put("scope","App-visible files only; no root, identifiers or automatic upload")
         return out.toString(2)
